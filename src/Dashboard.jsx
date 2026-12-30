@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react'
-import { Lightbulb, Target, TrendingDown, TrendingUp, Users } from 'lucide-react'
-import { BATTERIES, COURSES, DOMAINS, DOME, EXPOSURE, ROLES, WEAPONS, canView } from './data'
+import { useCallback, useEffect, useState } from 'react'
+import { Download, Lightbulb, Search, Target, TrendingDown, TrendingUp, Users } from 'lucide-react'
+import { ALL_IDS, BATTERIES, COURSES, DOMAINS, DOME, ROLES, SECONDARY, WEAPONS, canView, computeScores, EXPOSURE } from './data'
 import { STYLE } from './domainStyle'
-import { dashboardStats } from './api'
+import { dashboardRows, dashboardStats } from './api'
 import { NoAccess } from './Gate'
-import { MultiSelect, Select, Shell, Skeleton, Tag, navigate, useLocation, useRole } from './ui'
+import { Button, Input, MultiSelect, Select, Shell, Skeleton, Tag, getKey, navigate, saveKey, takeKeyFromLink, useLocation, useRole } from './ui'
 const ALL = '__all'
 const level = v => v == null ? null : v >= 3.7 ? 'גבוה' : v >= 2.7 ? 'בינוני' : 'נמוך'
 
@@ -30,24 +30,49 @@ function useFilters() {
   const set = (k, v) => { const n = { ...f, [k]: v === ALL ? undefined : v }; if (k === 'course') n.cohort = undefined; if (k === 'weaponSystem' && v !== DOME) n.batteries = []; const p = new URLSearchParams(); for (const x of ['course', 'cohort', 'weaponSystem', 'role']) if (n[x]) p.set(x, n[x]); n.batteries.forEach(b => p.append('battery', b)); navigate('/dashboard' + (p.size ? '?' + p : '')) }
   return [f, set]
 }
-// Averages only: names stay in the private sheet
+const match = (r, f) => (!f.course || r.course === f.course) && (!f.cohort || r.cohort === f.cohort) && (!f.weaponSystem || r.weaponSystem === f.weaponSystem) && (!f.batteries.length || f.batteries.includes(r.battery))
+function Respondents({ rows, f, set, cohorts }) {
+  const [first, setFirst] = useState(''), [last, setLast] = useState(''), has = (a, b) => a.toLowerCase().includes(b.trim().toLowerCase())
+  const list = rows.filter(r => match(r, f) && has(r.firstName, first) && has(r.lastName, last)), dome = f.weaponSystem === DOME
+  const find = (ph, v, on) => <div className="relative"><Search className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" /><Input className="pr-9" aria-label={ph} placeholder={ph} value={v} onChange={e => on(e.target.value)} /></div>
+  const th = 'text-right font-normal'
+  return <section className="mt-6 rounded-2xl border border-border bg-card p-5 shadow-md"><div className="mb-4 flex items-center gap-2"><Users className="h-5 w-5 text-primary" /><h2 className="font-display text-2xl">חיילים שמילאו</h2><span className="text-sm text-muted-foreground">({list.length} מתוך {rows.length})</span></div>
+    <div className={`grid gap-2 ${dome ? 'sm:grid-cols-6' : 'sm:grid-cols-5'}`}><Select label="הכשרה" value={f.course ?? ALL} onChange={v => set('course', v)} options={[[ALL, 'כל ההכשרות'], ...COURSES]} /><Select label="מחזור" value={f.cohort ?? ALL} onChange={v => set('cohort', v)} options={[[ALL, 'כל המחזורים'], ...cohorts.map(c => [c, `מחזור ${c}`])]} /><Select label="מערכת נשק" value={f.weaponSystem ?? ALL} onChange={v => set('weaponSystem', v)} options={[[ALL, 'כל מערכות הנשק'], ...WEAPONS]} />{dome && <MultiSelect label="סוללות" values={f.batteries} onChange={v => set('batteries', v)} options={BATTERIES} allLabel="כל הסוללות" />}{find('שם פרטי', first, setFirst)}{find('שם משפחה', last, setLast)}</div>
+    {list.length ? <div className="mt-4 max-h-[520px] overflow-auto"><table className="w-full text-sm"><thead className="sticky top-0 bg-card"><tr className="text-xs text-muted-foreground"><th className={'py-2 ' + th}>שם</th><th className={th}>הכשרה</th><th className={th}>מערכת נשק</th><th className={th}>סוללה</th><th className="font-normal">מחזור</th><th className={th}>תפקיד בכוח</th><th className={th}>2 התחומים החזקים</th></tr></thead><tbody>{list.map(r => <tr key={r.id} className="border-t border-border"><td className="py-2 font-medium">{`${r.firstName} ${r.lastName}`.trim() || '—'}</td><td>{r.course}</td><td>{r.weaponSystemOther ? `${r.weaponSystem}: ${r.weaponSystemOther}` : r.weaponSystem || '—'}</td><td>{r.battery || '—'}</td><td className="text-center">{r.cohort}</td><td>{r.role}</td><td className="py-2"><div className="flex flex-wrap gap-1">{DOMAINS.filter(d => r.scores.domains[d.id] != null).sort((a, b) => r.scores.domains[b.id] - r.scores.domains[a.id]).slice(0, 2).map(d => <Chip key={d.id} id={d.id} name={d.name} small />)}</div></td></tr>)}</tbody></table></div> : <p className="py-10 text-center text-sm text-muted-foreground">לא נמצאו משיבים לפי הסינון</p>}</section>
+}
+function save(kind, rows) {
+  let text, type
+  if (kind === 'json') { text = JSON.stringify(rows, null, 2); type = 'application/json' } else {
+    // A leading = + - @ in a typed name would run as a formula in Excel
+    const cell = v => { let s = v == null ? '' : String(v); if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = "'" + s; return /[",\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s }
+    const head = ['respondent_id', 'course', 'weapon_system', 'weapon_system_other', 'battery', 'cohort', 'role', 'first_name', 'last_name', 'submitted_at', 'version', ...ALL_IDS, ...DOMAINS.map(d => `score_${d.code}`), ...SECONDARY.map(s => `sec_${s.key}`), 'na_rate']
+    text = '\uFEFF' + [head, ...rows.map(r => [r.respondentCode, r.course, r.weaponSystem, r.weaponSystemOther, r.battery, r.cohort, r.role, r.firstName, r.lastName, r.submittedAt, r.version, ...ALL_IDS.map(i => r.answers[i] ?? 'NA'), ...DOMAINS.map(d => r.scores.domains[d.id]?.toFixed(3)), ...SECONDARY.map(s => r.scores.secondary[s.key]?.toFixed(3)), r.scores.naRate.toFixed(3)])].map(r => r.map(cell).join(',')).join('\n'); type = 'text/csv;charset=utf-8' }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = `learner-profiles.${kind}`; a.click(); URL.revokeObjectURL(a.href)
+}
+const ERR = { bad_code: 'קישור המפקדים כבר לא בתוקף. בקש/י קישור חדש.', locked: 'רשימת השמות לא זמינה כרגע. נסה/י שוב בעוד 10 דקות.', not_set: 'קישור המפקדים עוד לא הופעל.' }
+// Averages only: names and single answers never leave the server without the commanders' link
 const toSnapshot = r => ({ n: r.n, byCourse: r.byCourse, domains: DOMAINS.map(d => ({ id: d.id, name: d.name, mean: r.domains[d.id] })), exposure: EXPOSURE.map(e => ({ format: e.format, mean: r.exposure[e.id], benefit: r.benefit[e.id] })) })
 const poll = f => { f(); const t = setInterval(() => document.visibilityState === 'visible' && f(), 30000); return () => clearInterval(t) }
 export default function Dashboard() {
-  const { role } = useRole(), [f, set] = useFilters(), [stats, setStats] = useState(null), [shownFor, setShownFor] = useState(null), [statsErr, setStatsErr] = useState(null)
-  const allowed = canView(role), query = JSON.stringify(f)
+  const { role } = useRole(), [f, set] = useFilters(), [code, setCode] = useState(() => takeKeyFromLink() || getKey()), [rows, setRows] = useState(null), [stats, setStats] = useState(null), [shownFor, setShownFor] = useState(null), [statsErr, setStatsErr] = useState(null), [err, setErr] = useState(null)
+  const load = useCallback(async c => {
+    try { const r = await dashboardRows(c); if (r.error) { if (r.error === 'bad_code') { saveKey(null); setCode(null) } setRows(null); setErr(ERR[r.error]); return } setErr(null); setRows(r.rows.map(x => ({ ...x, scores: computeScores(x.answers) }))) } catch (e) { setErr(e.message) }
+  }, [])
+  const allowed = canView(role) || !!code, query = JSON.stringify(f)
   // Live: a new answer shows up within 30 seconds while the page is in view
+  useEffect(() => { if (code && allowed) return poll(() => load(code)) }, [code, allowed, load])
   useEffect(() => {
     if (!allowed) return
     let on = true
     const stop = poll(() => dashboardStats(JSON.parse(query)).then(r => { if (on) { setStats(r); setShownFor(query); setStatsErr(null) } }, e => on && setStatsErr(e.message)))
     return () => { on = false; stop() }
   }, [allowed, query])
-  if (!canView(role)) return <Shell><NoAccess /></Shell>
+  if (!allowed) return <Shell>{err ? <p className="text-center text-destructive">{err}</p> : <NoAccess />}</Shell>
   const cohorts = [...(stats?.cohorts ?? [])].sort(), pick = (k, label, opts) => <Select label={label} className="w-48" value={f[k] ?? ALL} onChange={v => set(k, v)} options={[[ALL, `${label}: הכל`], ...opts]} />
   return <Shell>
-    <div className="flex flex-wrap items-end justify-between gap-4"><div><Tag tone="primary">דשבורד נתונים</Tag><h1 className="mt-2 font-display text-5xl">ההכשרה שלי</h1></div></div>
-    <div className="mt-6 rounded-2xl border border-primary/20 bg-primary/5 p-4 text-sm leading-relaxed"><b>איך לקרוא את הנתונים?</b> כל תחום מקבל ציון בין <b>1</b> (כמעט לא מתאר אותי) ל-<b>5</b> (מתאר אותי מאוד). ציון <b>3.7 ומעלה = גבוה</b>, <b>2.7–3.6 = בינוני</b>, <b>מתחת ל-2.7 = נמוך</b>.</div>
+    <div className="flex flex-wrap items-end justify-between gap-4"><div><Tag tone="primary">דשבורד נתונים</Tag><h1 className="mt-2 font-display text-5xl">ההכשרה שלי</h1></div>{rows && <div className="flex gap-2">{['csv', 'json'].map(k => <Button key={k} variant="outline" onClick={() => save(k, rows)}><Download className="h-4 w-4" /> {k.toUpperCase()}</Button>)}</div>}</div>
+    <div className="mt-6 rounded-2xl border border-primary/20 bg-primary/5 p-4 text-sm leading-relaxed"><b>איך לקרוא את הנתונים?</b> כל תחום מקבל ציון בין <b>1</b> (כמעט לא מתאר אותי) ל-<b>5</b> (מתאר אותי מאוד). ציון <b>3.7 ומעלה = גבוה</b>, <b>2.7–3.6 = בינוני</b>, <b>מתחת ל-2.7 = נמוך</b>. בטבלה מוצגים שני התחומים החזקים של כל חייל.</div>
+    {rows ? <Respondents rows={rows} f={f} set={set} cohorts={cohorts} /> : err ? <p className="mt-6 text-destructive">{err}</p> : code ? <Skeleton className="mt-6 h-48" /> : <p className="mt-6 text-sm text-muted-foreground">רשימת החיילים מוצגת למי שנכנס דרך קישור המפקדים.</p>}
     <h2 className="mt-10 font-display text-3xl">תמונת מצב</h2>
     {statsErr && <p className="mt-6 text-destructive">{statsErr}</p>}
     {!stats ? !statsErr && <Skeleton className="mt-6 h-96" /> : <>
