@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Download, Lightbulb, Lock, Search, Target, TrendingDown, TrendingUp, Users } from 'lucide-react'
-import { ALL_IDS, BATTERIES, COURSES, DOMAINS, DOME, ROLES, SECONDARY, WEAPONS, canView, computeScores, groupStats } from './data'
+import { useCallback, useEffect, useState } from 'react'
+import { Download, Lightbulb, Search, Target, TrendingDown, TrendingUp, Users } from 'lucide-react'
+import { ALL_IDS, BATTERIES, COURSES, DOMAINS, DOME, ROLES, SECONDARY, WEAPONS, canView, computeScores, EXPOSURE } from './data'
 import { STYLE } from './domainStyle'
-import { dashboardRows, setDashboardCode } from './api'
+import { dashboardRows, dashboardStats, setDashboardCode } from './api'
+import { Gate, NoAccess } from './Gate'
 import { Button, Input, MultiSelect, Select, Shell, Skeleton, Tag, navigate, useLocation, useRole } from './ui'
 const ALL = '__all', CODE = 'lp-dash-code'
 const getCode = () => { try { return sessionStorage.getItem(CODE) } catch { return null } }
@@ -32,7 +33,6 @@ function useFilters() {
   return [f, set]
 }
 const match = (r, f) => (!f.course || r.course === f.course) && (!f.cohort || r.cohort === f.cohort) && (!f.weaponSystem || r.weaponSystem === f.weaponSystem) && (!f.batteries.length || f.batteries.includes(r.battery))
-const uniq = a => [...new Set(a.filter(Boolean))]
 function Respondents({ rows, f, set, cohorts }) {
   const [first, setFirst] = useState(''), [last, setLast] = useState(''), has = (a, b) => a.toLowerCase().includes(b.trim().toLowerCase())
   const list = rows.filter(r => match(r, f) && has(r.firstName, first) && has(r.lastName, last)), dome = f.weaponSystem === DOME
@@ -51,31 +51,36 @@ function save(kind, rows) {
     text = '\uFEFF' + [head, ...rows.map(r => [r.respondentCode, r.course, r.weaponSystem, r.weaponSystemOther, r.battery, r.cohort, r.role, r.firstName, r.lastName, r.submittedAt, r.version, ...ALL_IDS.map(i => r.answers[i] ?? 'NA'), ...DOMAINS.map(d => r.scores.domains[d.id]?.toFixed(3)), ...SECONDARY.map(s => r.scores.secondary[s.key]?.toFixed(3)), r.scores.naRate.toFixed(3)])].map(r => r.map(cell).join(',')).join('\n'); type = 'text/csv;charset=utf-8' }
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = `learner-profiles.${kind}`; a.click(); URL.revokeObjectURL(a.href)
 }
-function Gate({ title, text, button, error, busy, onSubmit, isNew }) {
-  const [v, setV] = useState('')
-  return <form onSubmit={e => { e.preventDefault(); onSubmit(v) }} className="mx-auto max-w-md rounded-2xl border border-border bg-card p-8 shadow-md text-center"><Lock className="mx-auto h-8 w-8 text-accent" /><h2 className="mt-3 font-display text-2xl">{title}</h2><p className="mt-2 text-sm text-muted-foreground">{text}</p><Input type="password" aria-label="קוד כניסה" autoComplete={isNew ? 'new-password' : 'current-password'} className="mt-4 text-center" value={v} onChange={e => setV(e.target.value)} />{error && <p className="mt-2 text-sm text-destructive">{error}</p>}<Button type="submit" className="mt-4 w-full" disabled={busy || !v}>{button}</Button></form>
-}
 const ERR = { bad_code: 'הקוד שגוי', locked: 'יותר מדי ניסיונות. נסה/י שוב בעוד 10 דקות.', not_set: 'עדיין לא הוגדר קוד לדשבורד.' }
+// Averages only: names and single answers never leave the server without the code
+const toSnapshot = r => ({ n: r.n, byCourse: r.byCourse, domains: DOMAINS.map(d => ({ id: d.id, name: d.name, mean: r.domains[d.id] })), exposure: EXPOSURE.map(e => ({ format: e.format, mean: r.exposure[e.id], benefit: r.benefit[e.id] })) })
+const every15s = f => { f(); const t = setInterval(() => document.visibilityState === 'visible' && f(), 15000); return () => clearInterval(t) }
 export default function Dashboard() {
-  const { role } = useRole(), [f, set] = useFilters(), [code, setCode] = useState(getCode), [rows, setRows] = useState(null), [err, setErr] = useState(null), [busy, setBusy] = useState(false)
+  const { role } = useRole(), [f, set] = useFilters(), [code, setCode] = useState(getCode), [rows, setRows] = useState(null), [stats, setStats] = useState(null), [statsErr, setStatsErr] = useState(null), [err, setErr] = useState(null), [busy, setBusy] = useState(false)
   const [setup, setSetup] = useState(() => location.hash.startsWith('#setup=') ? location.hash.slice(7) : null)
   const load = useCallback(async c => {
     try { const r = await dashboardRows(c); if (r.error) { if (r.error !== 'locked') { saveCode(null); setCode(null); setRows(null) } setErr(ERR[r.error]); return } saveCode(c); setCode(c); setErr(null); setRows(r.rows.map(x => ({ ...x, scores: computeScores(x.answers) }))) } catch (e) { setErr(e.message) }
   }, [])
-  const allowed = canView(role) && !setup
+  const allowed = canView(role) && !setup, query = JSON.stringify(f)
   // Live: a new answer shows up within 15 seconds while the page is in view
-  useEffect(() => { if (!code || !allowed) return; load(code); const t = setInterval(() => document.visibilityState === 'visible' && load(code), 15000); return () => clearInterval(t) }, [code, allowed, load])
-  const shown = useMemo(() => rows?.filter(r => match(r, f) && (!f.role || r.role === f.role)), [rows, f.course, f.cohort, f.weaponSystem, f.batteries.join(), f.role])
-  if (setup) return <Shell><Gate isNew title="בחירת קוד לדשבורד" text="בחר/י קוד של 8 תווים לפחות. את הקוד הזה נותנים רק למפקדים. הקישור הזה עובד פעם אחת." button="שמירת הקוד" busy={busy} error={err} onSubmit={async v => { if (v.length < 8) return setErr('הקוד צריך להכיל לפחות 8 תווים'); setBusy(true); try { if (await setDashboardCode(setup, v)) { navigate('/dashboard', true); setErr(null); setSetup(null); saveCode(v); setCode(v) } else setErr('הקישור כבר נוצל או שאינו תקין') } catch (e) { setErr(e.message) } finally { setBusy(false) } }} /></Shell>
-  if (!canView(role)) return <Shell><div className="mx-auto max-w-md rounded-2xl border border-border bg-card p-8 shadow-md text-center"><Lock className="mx-auto h-8 w-8 text-accent" /><h2 className="mt-3 font-display text-2xl">גישה מוגבלת</h2><p className="mt-2 text-sm text-muted-foreground">הדשבורד זמין למפקדי מסלול, מפקדי קורס/ממ/השלמה וסגל הכשרה חובה. בחר/י תפקיד בדף הראשי.</p></div></Shell>
-  if (!code) return <Shell><Gate title="כניסה לדשבורד" text="הזן/י את קוד הכניסה שקיבלת." button="כניסה" busy={busy} error={err} onSubmit={async v => { setBusy(true); await load(v); setBusy(false) }} /></Shell>
-  const cohorts = uniq((rows ?? []).filter(r => !f.course || r.course === f.course).map(r => r.cohort)).sort(), pick = (k, label, opts) => <Select label={label} className="w-48" value={f[k] ?? ALL} onChange={v => set(k, v)} options={[[ALL, `${label}: הכל`], ...opts]} />
+  useEffect(() => { if (code && allowed) return every15s(() => load(code)) }, [code, allowed, load])
+  useEffect(() => {
+    if (!allowed) return
+    let on = true
+    const stop = every15s(() => dashboardStats(JSON.parse(query)).then(r => { if (on) { setStats(r); setStatsErr(null) } }, e => on && setStatsErr(e.message)))
+    return () => { on = false; stop() }
+  }, [allowed, query])
+  if (setup) return <Shell><Gate isNew title="בחירת קוד לרשימת השמות" text="בחר/י קוד של 8 תווים לפחות. את הקוד הזה נותנים רק למפקדים. הקישור הזה עובד פעם אחת." button="שמירת הקוד" busy={busy} error={err} onSubmit={async v => { if (v.length < 8) return setErr('הקוד צריך להכיל לפחות 8 תווים'); setBusy(true); try { if (await setDashboardCode(setup, v)) { navigate('/dashboard', true); setErr(null); setSetup(null); saveCode(v); setCode(v) } else setErr('הקישור כבר נוצל או שאינו תקין') } catch (e) { setErr(e.message) } finally { setBusy(false) } }} /></Shell>
+  if (!canView(role)) return <Shell><NoAccess /></Shell>
+  const cohorts = [...(stats?.cohorts ?? [])].sort(), pick = (k, label, opts) => <Select label={label} className="w-48" value={f[k] ?? ALL} onChange={v => set(k, v)} options={[[ALL, `${label}: הכל`], ...opts]} />
   return <Shell>
-    <div className="flex flex-wrap items-end justify-between gap-4"><div><Tag tone="primary">דשבורד נתונים</Tag><h1 className="mt-2 font-display text-5xl">ההכשרה שלי</h1></div><div className="flex gap-2">{['csv', 'json'].map(k => <Button key={k} variant="outline" disabled={!rows} onClick={() => save(k, rows)}><Download className="h-4 w-4" /> {k.toUpperCase()}</Button>)}</div></div>
+    <div className="flex flex-wrap items-end justify-between gap-4"><div><Tag tone="primary">דשבורד נתונים</Tag><h1 className="mt-2 font-display text-5xl">ההכשרה שלי</h1></div>{rows && <div className="flex gap-2">{['csv', 'json'].map(k => <Button key={k} variant="outline" onClick={() => save(k, rows)}><Download className="h-4 w-4" /> {k.toUpperCase()}</Button>)}</div>}</div>
     <div className="mt-6 rounded-2xl border border-primary/20 bg-primary/5 p-4 text-sm leading-relaxed"><b>איך לקרוא את הנתונים?</b> כל תחום מקבל ציון בין <b>1</b> (כמעט לא מתאר אותי) ל-<b>5</b> (מתאר אותי מאוד). ציון <b>3.7 ומעלה = גבוה</b>, <b>2.7–3.6 = בינוני</b>, <b>מתחת ל-2.7 = נמוך</b>. בטבלה מוצגים שני התחומים החזקים של כל חייל.</div>
-    {err && <p className="mt-6 text-destructive">{err}</p>}
-    {!rows ? !err && <Skeleton className="mt-6 h-96" /> : <><Respondents rows={rows} f={f} set={set} cohorts={cohorts} /><h2 className="mt-10 font-display text-3xl">תמונת מצב</h2>
-      <div className="mt-6 flex flex-wrap gap-2">{pick('course', 'קורס', COURSES.filter(c => rows.some(r => r.course === c)))}{pick('cohort', 'מחזור', cohorts)}{pick('weaponSystem', 'מערכת נשק', WEAPONS)}{f.weaponSystem === DOME && <MultiSelect label="סוללות" className="w-48" values={f.batteries} onChange={v => set('batteries', v)} options={BATTERIES} allLabel="סוללה: הכל" />}{pick('role', 'תפקיד', ROLES.filter(x => rows.some(r => r.role === x)))}</div>
-      {shown.length ? <Snapshot d={groupStats(shown)} /> : <div className="mt-6 rounded-lg border border-border bg-card p-6 text-center text-sm text-muted-foreground">אין משיבים לפי הסינון שנבחר</div>}</>}
+    {rows ? <Respondents rows={rows} f={f} set={set} cohorts={cohorts} /> : code && !err ? <Skeleton className="mt-6 h-48" /> : <div className="mt-6"><Gate title="חיילים שמילאו" text="רשימת השמות נפתחת עם קוד. תמונת המצב מוצגת למטה בלי קוד." button="הצגת השמות" busy={busy} error={err} onSubmit={async v => { setBusy(true); await load(v); setBusy(false) }} /></div>}
+    <h2 className="mt-10 font-display text-3xl">תמונת מצב</h2>
+    {statsErr && <p className="mt-6 text-destructive">{statsErr}</p>}
+    {!stats ? !statsErr && <Skeleton className="mt-6 h-96" /> : <>
+      <div className="mt-6 flex flex-wrap gap-2">{pick('course', 'קורס', COURSES.filter(c => stats.courses.includes(c)))}{pick('cohort', 'מחזור', cohorts)}{pick('weaponSystem', 'מערכת נשק', WEAPONS)}{f.weaponSystem === DOME && <MultiSelect label="סוללות" className="w-48" values={f.batteries} onChange={v => set('batteries', v)} options={BATTERIES} allLabel="סוללה: הכל" />}{pick('role', 'תפקיד', ROLES.filter(x => stats.roles.includes(x)))}</div>
+      {stats.n ? <Snapshot d={toSnapshot(stats)} /> : <div className="mt-6 rounded-lg border border-border bg-card p-6 text-center text-sm text-muted-foreground">אין משיבים לפי הסינון שנבחר</div>}</>}
   </Shell>
 }
