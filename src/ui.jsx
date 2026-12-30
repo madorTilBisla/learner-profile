@@ -17,7 +17,17 @@ export function Link({ to, className, children }) {
   const active = useLocation().split('?')[0] === to
   return <a href={BASE + to} className={cn(className, active && 'active')} onClick={e => { if (e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); navigate(to); window.scrollTo(0, 0) }}>{children}</a>
 }
-const ROLE = 'lp-role'
+const ROLE = 'lp-role', KEY = 'lp-commander-key'
+// The commanders' link carries the key after #k=. The device remembers it, and it leaves the address bar at once
+export const getKey = () => { try { return localStorage.getItem(KEY) } catch { return null } }
+export const saveKey = k => { try { k ? localStorage.setItem(KEY, k) : localStorage.removeItem(KEY) } catch {} emit() }
+export function takeKeyFromLink() {
+  if (!location.hash.startsWith('#k=')) return null
+  const k = location.hash.slice(3)
+  history.replaceState(null, '', location.pathname + location.search)
+  try { localStorage.setItem(KEY, k) } catch {}
+  return k
+}
 export function useRole() {
   const role = useSyncExternalStore(f => (subs.add(f), () => subs.delete(f)), () => { try { return localStorage.getItem(ROLE) } catch { return null } })
   return { role, setRole: r => { try { r ? localStorage.setItem(ROLE, r) : localStorage.removeItem(ROLE) } catch {} emit() } }
@@ -51,7 +61,7 @@ export function MultiSelect({ values, onChange, options, allLabel, className, la
 export const Tag = ({ children, tone = 'muted' }) => <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${tone === 'primary' ? 'border-primary/40 text-primary bg-primary/10' : tone === 'accent' ? 'border-accent/40 text-accent bg-accent/10' : 'border-border text-muted-foreground'}`}>{children}</span>
 
 export function Shell({ children }) {
-  const view = canView(useRole().role)
+  const view = canView(useRole().role) || !!getKey()
   const nav = 'flex items-center gap-1.5 rounded px-3 py-1.5 text-muted-foreground hover:text-foreground [&.active]:bg-secondary [&.active]:text-foreground'
   return <div className="min-h-screen tac-grid"><div className="min-h-screen scanline">
     <header className="sticky top-0 z-30 border-b border-border bg-card/85 shadow-sm backdrop-blur">
