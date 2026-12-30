@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Download, Lightbulb, Search, Target, TrendingDown, TrendingUp, Users } from 'lucide-react'
 import { ALL_IDS, BATTERIES, COURSES, DOMAINS, DOME, ROLES, SECONDARY, WEAPONS, canView, computeScores, EXPOSURE } from './data'
 import { STYLE } from './domainStyle'
-import { dashboardRows, dashboardStats, setDashboardCode } from './api'
+import { dashboardRows, dashboardStats } from './api'
 import { Gate, NoAccess } from './Gate'
 import { Button, Input, MultiSelect, Select, Shell, Skeleton, Tag, navigate, useLocation, useRole } from './ui'
 const ALL = '__all', CODE = 'lp-dash-code'
@@ -54,23 +54,21 @@ function save(kind, rows) {
 const ERR = { bad_code: 'הקוד שגוי', locked: 'יותר מדי ניסיונות. נסה/י שוב בעוד 10 דקות.', not_set: 'עדיין לא הוגדר קוד לדשבורד.' }
 // Averages only: names and single answers never leave the server without the code
 const toSnapshot = r => ({ n: r.n, byCourse: r.byCourse, domains: DOMAINS.map(d => ({ id: d.id, name: d.name, mean: r.domains[d.id] })), exposure: EXPOSURE.map(e => ({ format: e.format, mean: r.exposure[e.id], benefit: r.benefit[e.id] })) })
-const every15s = f => { f(); const t = setInterval(() => document.visibilityState === 'visible' && f(), 15000); return () => clearInterval(t) }
+const poll = f => { f(); const t = setInterval(() => document.visibilityState === 'visible' && f(), 30000); return () => clearInterval(t) }
 export default function Dashboard() {
-  const { role } = useRole(), [f, set] = useFilters(), [code, setCode] = useState(getCode), [rows, setRows] = useState(null), [stats, setStats] = useState(null), [statsErr, setStatsErr] = useState(null), [err, setErr] = useState(null), [busy, setBusy] = useState(false)
-  const [setup, setSetup] = useState(() => location.hash.startsWith('#setup=') ? location.hash.slice(7) : null)
+  const { role } = useRole(), [f, set] = useFilters(), [code, setCode] = useState(getCode), [rows, setRows] = useState(null), [stats, setStats] = useState(null), [shownFor, setShownFor] = useState(null), [statsErr, setStatsErr] = useState(null), [err, setErr] = useState(null), [busy, setBusy] = useState(false)
   const load = useCallback(async c => {
     try { const r = await dashboardRows(c); if (r.error) { if (r.error !== 'locked') { saveCode(null); setCode(null); setRows(null) } setErr(ERR[r.error]); return } saveCode(c); setCode(c); setErr(null); setRows(r.rows.map(x => ({ ...x, scores: computeScores(x.answers) }))) } catch (e) { setErr(e.message) }
   }, [])
-  const allowed = canView(role) && !setup, query = JSON.stringify(f)
-  // Live: a new answer shows up within 15 seconds while the page is in view
-  useEffect(() => { if (code && allowed) return every15s(() => load(code)) }, [code, allowed, load])
+  const allowed = canView(role), query = JSON.stringify(f)
+  // Live: a new answer shows up within 30 seconds while the page is in view
+  useEffect(() => { if (code && allowed) return poll(() => load(code)) }, [code, allowed, load])
   useEffect(() => {
     if (!allowed) return
     let on = true
-    const stop = every15s(() => dashboardStats(JSON.parse(query)).then(r => { if (on) { setStats(r); setStatsErr(null) } }, e => on && setStatsErr(e.message)))
+    const stop = poll(() => dashboardStats(JSON.parse(query)).then(r => { if (on) { setStats(r); setShownFor(query); setStatsErr(null) } }, e => on && setStatsErr(e.message)))
     return () => { on = false; stop() }
   }, [allowed, query])
-  if (setup) return <Shell><Gate isNew title="בחירת קוד לרשימת השמות" text="בחר/י קוד של 8 תווים לפחות. את הקוד הזה נותנים רק למפקדים. הקישור הזה עובד פעם אחת." button="שמירת הקוד" busy={busy} error={err} onSubmit={async v => { if (v.length < 8) return setErr('הקוד צריך להכיל לפחות 8 תווים'); setBusy(true); try { if (await setDashboardCode(setup, v)) { navigate('/dashboard', true); setErr(null); setSetup(null); saveCode(v); setCode(v) } else setErr('הקישור כבר נוצל או שאינו תקין') } catch (e) { setErr(e.message) } finally { setBusy(false) } }} /></Shell>
   if (!canView(role)) return <Shell><NoAccess /></Shell>
   const cohorts = [...(stats?.cohorts ?? [])].sort(), pick = (k, label, opts) => <Select label={label} className="w-48" value={f[k] ?? ALL} onChange={v => set(k, v)} options={[[ALL, `${label}: הכל`], ...opts]} />
   return <Shell>
@@ -81,6 +79,6 @@ export default function Dashboard() {
     {statsErr && <p className="mt-6 text-destructive">{statsErr}</p>}
     {!stats ? !statsErr && <Skeleton className="mt-6 h-96" /> : <>
       <div className="mt-6 flex flex-wrap gap-2">{pick('course', 'קורס', COURSES.filter(c => stats.courses.includes(c)))}{pick('cohort', 'מחזור', cohorts)}{pick('weaponSystem', 'מערכת נשק', WEAPONS)}{f.weaponSystem === DOME && <MultiSelect label="סוללות" className="w-48" values={f.batteries} onChange={v => set('batteries', v)} options={BATTERIES} allLabel="סוללה: הכל" />}{pick('role', 'תפקיד', ROLES.filter(x => stats.roles.includes(x)))}</div>
-      {stats.n ? <Snapshot d={toSnapshot(stats)} /> : <div className="mt-6 rounded-lg border border-border bg-card p-6 text-center text-sm text-muted-foreground">אין משיבים לפי הסינון שנבחר</div>}</>}
+      {stats.n ? <div className={`transition-opacity ${shownFor === query ? '' : 'opacity-40'}`} aria-busy={shownFor !== query}><Snapshot d={toSnapshot(stats)} /></div> : <div className="mt-6 rounded-lg border border-border bg-card p-6 text-center text-sm text-muted-foreground">אין משיבים לפי הסינון שנבחר</div>}</>}
   </Shell>
 }
