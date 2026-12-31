@@ -16,7 +16,7 @@ export const WEAPONS = [`כיפת ברזל`,`חץ`,`קלע`,`טקטי`,`אחר`]
 export const DOME = `כיפת ברזל`, OTHER = `אחר`
 export const BATTERIES = [`אריות`,`הוריקן`,`דרקון`,`אידו`,`גוני`,`בזלת`,`ברקת`,`הידרה`,`דורס`,`ארבל`,`גדעון`,`בריח`]
 export const ROLES = [`מפקד מסלול`,`מפקד קורס/ממ/השלמה`,`מדריכה`,`סגל הכשרה חובה`,`חניך/ה`]
-const VIEWERS = [`מפקד מסלול`,`מפקד קורס/ממ/השלמה`,`סגל הכשרה חובה`]
+const VIEWERS = [`מפקד מסלול`,`מפקד קורס/ממ/השלמה`,`מדריכה`,`סגל הכשרה חובה`]
 export const canView = r => !!r && VIEWERS.includes(r)
 export const itemId = (d, i) => `${d}_Q${String(i + 1).padStart(2, `0`)}`
 export const ALL_IDS = [...DOMAINS.flatMap(d => d.items.map((_, i) => itemId(d.id, i))), ...EXPOSURE.map(e => e.id)]
