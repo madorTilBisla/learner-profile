@@ -7,4 +7,4 @@ export function Gate({ title, text, button, error, busy, onSubmit }) {
   const [v, setV] = useState('')
   return <form className={box} onSubmit={e => { e.preventDefault(); onSubmit(v) }}><Head title={title} text={text} /><Input type="password" aria-label="קוד כניסה" autoComplete="current-password" className="mt-4 text-center" value={v} onChange={e => setV(e.target.value)} />{error && <p className="mt-2 text-sm text-destructive">{error}</p>}<Button type="submit" className="mt-4 w-full" disabled={busy || !v}>{button}</Button></form>
 }
-export const NoAccess = () => <div className={box}><Head title="גישה מוגבלת" text="הדשבורד זמין למפקדי מסלול, מפקדי קורס/ממ/השלמה וסגל הכשרה חובה. בחר/י תפקיד בדף הראשי." /></div>
+export const NoAccess = () => <div className={box}><Head title="גישה מוגבלת" text="הדשבורד זמין לכל התפקידים חוץ מחניך/ה. בחר/י תפקיד בדף הראשי." /></div>
